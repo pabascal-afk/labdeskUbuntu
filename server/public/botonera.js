@@ -2,6 +2,7 @@
 const socket = io();
 
 let currentSectorId = localStorage.getItem('labdesk_selected_sector') || localStorage.getItem('labdesk_primary_sector') || 'all';
+const mosaicScreenshotCache = new Map();
 let currentPin = '2846';
 let enteredConsolePin = '';
 let isConsoleLocked = false;
@@ -55,9 +56,28 @@ function setupSocket() {
     });
 
     socket.on('screenshot_update', ({ clientId, image }) => {
-        if (isModalOpen('modal-mosaic') && image && image !== 'PAUSED') {
+        if (image && image !== 'PAUSED') {
+            mosaicScreenshotCache.set(clientId, image);
+        } else {
+            mosaicScreenshotCache.delete(clientId);
+        }
+        if (isModalOpen('modal-mosaic')) {
             const imgEl = document.getElementById(`mosaic-thumb-${clientId}`);
-            if (imgEl) imgEl.src = `data:image/jpeg;base64,${image}`;
+            if (imgEl) {
+                if (image && image !== 'PAUSED') {
+                    imgEl.src = `data:image/jpeg;base64,${image}`;
+                    imgEl.style.display = 'block';
+                    if (imgEl.nextElementSibling && imgEl.nextElementSibling.classList.contains('mosaic-empty-label')) {
+                        imgEl.nextElementSibling.style.display = 'none';
+                    }
+                } else {
+                    imgEl.removeAttribute('src');
+                    imgEl.style.display = 'none';
+                    if (imgEl.nextElementSibling && imgEl.nextElementSibling.classList.contains('mosaic-empty-label')) {
+                        imgEl.nextElementSibling.style.display = 'block';
+                    }
+                }
+            }
         }
     });
 
@@ -511,11 +531,16 @@ async function refreshMosaic() {
 
         filtered.forEach(c => {
             const isCaptive = c.is_captive === 1 || c.is_captive === true;
+            const isOnline = c.status === 'online';
+            const cachedThumb = isOnline ? mosaicScreenshotCache.get(c.id) : null;
+            const hasThumb = !!(cachedThumb || (isOnline && c.has_screenshot));
+            const thumbSrc = cachedThumb ? `data:image/jpeg;base64,${cachedThumb}` : (hasThumb ? `/api/clients/${c.id}/screenshot?t=${Date.now()}` : '');
             const card = document.createElement('div');
             card.className = `mosaic-card ${isCaptive ? 'captive-mode' : ''}`;
             card.innerHTML = `
                 <div class="mosaic-thumb" style="position:relative;">
-                    <img id="mosaic-thumb-${c.id}" src="/api/clients/${c.id}/screenshot?t=${Date.now()}" onerror="this.src=''; this.alt='Sin Captura';">
+                    <img id="mosaic-thumb-${c.id}" ${thumbSrc ? `src="${thumbSrc}"` : ''} style="${hasThumb ? '' : 'display:none;'}" onerror="this.style.display='none'; if(this.nextElementSibling && this.nextElementSibling.classList.contains('mosaic-empty-label')) this.nextElementSibling.style.display='block';">
+                    <span class="mosaic-empty-label" style="${hasThumb ? 'display:none;' : 'display:block;'} color:#64748b; font-size:11px;">${isOnline ? 'Esperando captura...' : 'Sin Captura'}</span>
                     ${isCaptive ? `<div style="position:absolute; top:4px; right:4px; background:#f59e0b; color:#0f172a; font-size:10px; font-weight:800; padding:2px 6px; border-radius:4px; box-shadow:0 1px 3px rgba(0,0,0,0.5);">🔒 Cautiva</div>` : ''}
                 </div>
                 <div class="mosaic-meta" style="flex-direction:column; gap:4px;">

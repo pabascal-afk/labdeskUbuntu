@@ -327,7 +327,11 @@ app.get('/api/clients', (req, res) => {
                    ORDER BY COALESCE(position, 999999) ASC, name ASC`;
     db.all(query, [], (err, rows) => {
         if (err) return res.status(500).json({ error: err.message });
-        res.json(rows);
+        const enriched = (rows || []).map(r => {
+            const img = clientScreenshots.get(r.id);
+            return { ...r, has_screenshot: !!(img && img !== 'PAUSED') };
+        });
+        res.json(enriched);
     });
 });
 
@@ -407,7 +411,8 @@ app.delete('/api/clients/offline/all', (req, res) => {
 // Screenshot individual
 app.get('/api/clients/:id/screenshot', (req, res) => {
     const img = clientScreenshots.get(req.params.id);
-    if (!img || img === 'PAUSED') return res.status(404).json({ error: 'No hay captura disponible' });
+    res.set('Cache-Control', 'no-store');
+    if (!img || img === 'PAUSED') return res.status(204).end();
     const buffer = Buffer.from(img, 'base64');
     res.set('Content-Type', 'image/jpeg');
     res.send(buffer);

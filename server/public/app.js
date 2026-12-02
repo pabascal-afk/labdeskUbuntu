@@ -7,6 +7,8 @@ let primarySectorId = localStorage.getItem('labdesk_primary_sector') || 'all';
 let activeSectorId = primarySectorId;
 let currentActiveRdpClientId = null;
 let draggedSectorId = null;
+const clientScreenshotCache = new Map();
+let clientsRefreshTimer = null;
 
 // Variables de sesión y tareas
 let authToken = localStorage.getItem('labdesk_token') || null;
@@ -42,8 +44,11 @@ function setupSocketListeners() {
     });
 
     socket.on('clients_updated', () => {
-        fetchClients();
-        fetchSectors();
+        clearTimeout(clientsRefreshTimer);
+        clientsRefreshTimer = setTimeout(() => {
+            fetchClients();
+            fetchSectors();
+        }, 250);
     });
 
     socket.on('sectors_updated', () => {
@@ -51,6 +56,11 @@ function setupSocketListeners() {
     });
 
     socket.on('screenshot_update', ({ clientId, image }) => {
+        if (image && image !== 'PAUSED') {
+            clientScreenshotCache.set(clientId, image);
+        } else {
+            clientScreenshotCache.delete(clientId);
+        }
         updateCardScreenshot(clientId, image);
         if (currentActiveRdpClientId === clientId && image && image !== 'PAUSED') {
             const rdpImg = document.getElementById('rdp-screen-img');
@@ -250,10 +260,17 @@ function renderClients(clients) {
             </div>
 
             <div class="client-screen-wrap" onclick="openRdp('${client.id}', '${escapeHtml(client.name)}')">
-                <img id="screen-${client.id}" class="client-screen-img" src="/api/clients/${client.id}/screenshot" onerror="this.style.display='none'; this.nextElementSibling.style.display='block';">
-                <div class="client-screen-placeholder" style="display:none;">
-                    <span>🖥️ Sin Captura</span>
-                </div>
+                ${(() => {
+                    const cachedImg = isOnline ? clientScreenshotCache.get(client.id) : null;
+                    const hasImg = !!(cachedImg || (isOnline && client.has_screenshot));
+                    const imgSrc = cachedImg ? `data:image/jpeg;base64,${cachedImg}` : (hasImg ? `/api/clients/${client.id}/screenshot` : '');
+                    return `
+                        <img id="screen-${client.id}" class="client-screen-img" ${imgSrc ? `src="${imgSrc}"` : ''} style="${hasImg ? '' : 'display:none;'}" onerror="this.style.display='none'; if(this.nextElementSibling) this.nextElementSibling.style.display='flex';">
+                        <div class="client-screen-placeholder" style="${hasImg ? 'display:none;' : 'display:flex;'}">
+                            <span>🖥️ ${isOnline ? 'Esperando captura...' : 'Sin Captura'}</span>
+                        </div>
+                    `;
+                })()}
                 ${isLocked ? '<div class="screen-lock-overlay">🔒 Pantalla Bloqueada</div>' : ''}
             </div>
 
@@ -309,6 +326,12 @@ function renderClients(clients) {
 function updateCardScreenshot(clientId, imageBase64) {
     const img = document.getElementById(`screen-${clientId}`);
     if (img) {
+        if (!imageBase64 || imageBase64 === 'PAUSED') {
+            img.removeAttribute('src');
+            img.style.display = 'none';
+            if (img.nextElementSibling) img.nextElementSibling.style.display = 'flex';
+            return;
+        }
         img.src = `data:image/jpeg;base64,${imageBase64}`;
         img.style.display = 'block';
         if (img.nextElementSibling) img.nextElementSibling.style.display = 'none';
@@ -1360,7 +1383,14 @@ function openRdp(clientId, clientName) {
     // Resetear dimensiones previas
     rdpImg.style.width = 'auto';
     rdpImg.style.height = 'auto';
-    rdpImg.src = `/api/clients/${clientId}/screenshot?t=${Date.now()}`;
+    const cachedFrame = clientScreenshotCache.get(clientId);
+    if (cachedFrame) {
+        rdpImg.src = `data:image/jpeg;base64,${cachedFrame}`;
+    } else if (client && client.status === 'online' && client.has_screenshot) {
+        rdpImg.src = `/api/clients/${clientId}/screenshot?t=${Date.now()}`;
+    } else {
+        rdpImg.removeAttribute('src');
+    }
 
     // Listener de carga para auto-ajustar al tamaño del modal
     rdpImg.onload = () => {
